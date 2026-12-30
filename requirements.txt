@@ -1,0 +1,6 @@
+torch==2.15.0+cpu
+gymnasium>=1,<2
+stable-baselines3>=2.5,<3
+sb3-contrib>=2.5,<3
+pytest>=8,<10
+PyYAML>=6,<7
