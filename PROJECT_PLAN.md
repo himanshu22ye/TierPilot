@@ -4,7 +4,7 @@ Budget-aware LLM inference routing with reinforcement learning and optional resp
 
 | Field | Value |
 |---|---|
-| Status | Planning — implementation and results not yet verified |
+| Status | Phase 0 technical checks passed. Full batched pilot verified. Free GPU capacity remains unconfirmed. |
 | Target | Research-oriented, reproducible ML engineering portfolio project |
 | Timeline | 28 days core; 33–34 days including Phase 8, at 3–4 hours/day (estimate; GPU quota may affect it) |
 | Budget | ₹0; no paid APIs or paid compute |
@@ -17,16 +17,18 @@ A small LLM is inexpensive but may answer difficult questions incorrectly. A lar
 
 InferPilot learns when to use a small model, buy an additional verification sample, escalate to a larger model, or stop. It optimizes answer accuracy versus estimated inference compute, without knowing the reference answer at decision time.
 
-**Research question:** Does sequential RL improve the accuracy–cost trade-off over simpler routing and cascading strategies that have access to the same information?
+**Research question:** Does a sequential reinforcement learning controller provide a measurable accuracy–compute advantage over one-step supervised routing, one-step contextual-bandit-style routing, and strong heuristic and supervised sequential cascades under different compute-cost preferences and matched mean compute budgets?
 
-A negative result is acceptable. Do not force an RL advantage or invent performance claims.
+**Why RL is being tested:** A one-step classifier may be sufficient for choosing between two models. InferPilot instead observes a small-model answer, can pay for additional verification evidence, and then decides whether to accept or escalate. Each action changes the available information, cumulative cost and subsequent legal actions. PPO is a candidate solution, not a prerequisite for sequential decision-making. The shallow decision tree also admits simpler supervised decision policies; those must be tested fairly.
+
+**Hypothesis:** Adaptive verification and escalation can improve accuracy at a given mean compute cost; PPO adds value only if it improves on the strongest comparable non-RL sequential policy. A negative result is acceptable. Do not force an RL advantage or invent performance claims.
 
 ### Scope
 
 - Core: two frozen instruction-tuned LLMs, GSM8K, cached inference, Gymnasium environment, MaskablePPO, meaningful baselines, held-out evaluation, replay CLI.
 - If compute/time allows: ablations, SVAMP out-of-distribution evaluation, small live-inference experiment.
 - Phase 8 (optional after the core): exact and semantic response caching with cache-aware routing; evaluated separately from GSM8K.
-- Later extensions: live API, UI, additional models/tasks, hard per-request budgets.
+- Later extensions: live API, UI, additional models/tasks, hard per-request budgets. The core evaluates several cost preferences (lambda) and matched mean compute targets, not guaranteed hard per-request budgets; do not claim hard-budget enforcement from a cost penalty alone.
 - Out of scope: LLM fine-tuning, training LLMs from scratch, paid model APIs, multi-agent frameworks, external database infrastructure, cloud deployment, distributed inference.
 
 ## 2. System architecture
@@ -175,11 +177,13 @@ All methods use identical prompts, frozen cache, splits, final-answer selection 
 | Random one-shot mixture | Cost-matched random choice of small versus large; analytical expected accuracy |
 | Threshold cascade | Call small; stop if confidence passes a validation-selected threshold, else escalate |
 | Supervised router | Predict expected correctness of small vs large from question features; choose by utility |
-| Supervised sequential cascade | Train stage-specific correctness/action-value estimators from training cache; choose legal action by expected future utility, including VERIFY when enabled |
+| **Supervised sequential cascade (mandatory)** | Train stage-specific correctness/action-value estimators from training cache; choose legal action by expected future utility, including VERIFY when enabled |
 | Hindsight oracle | Best attainable utility/path per question with labels and future outputs; diagnostic only |
-| Optional contextual bandit | Learned one-step routing; compare with supervised router if time allows |
+| One-step contextual decision baseline (mandatory) | Estimate the reward of each initial model call from question features; select the model with the higher expected correctness minus compute cost. The supervised expected-utility router can implement this full-feedback offline baseline; do not duplicate it with an equivalent algorithm or claim online bandit learning. |
 
-For the supervised sequential baseline, use simple logistic regression or fitted action-value regression. Use out-of-fold training predictions if later-stage targets depend on fitted earlier/later estimators; account for the extra calls in continuation utility. Avoid a straw-man comparison: the baseline must be allowed the VERIFY signal and escalation if PPO is. A one-shot router is not an equivalent sequential decision maker.
+For the mandatory supervised sequential baseline, start with simple logistic regression or fitted action-value regression. Fit backwards from the verified-small stage to the unverified-small stage and then the initial routing stage, using training-cache outcomes to estimate expected downstream utility. At each stage, use only features actually acquired and choose among the same legal actions as PPO. For STOP, estimate the probability that the current answer is correct; for CALL_LARGE and VERIFY, subtract the incremental call cost and estimate continuation utility. When building continuation targets from fitted policies, use out-of-fold training predictions (or a separate training fold) to avoid optimistic target leakage. Tune on validation only. Do not use per-question hindsight-optimal paths as runtime labels or expose future outcomes as features. The separate hindsight oracle remains a diagnostic upper bound.
+
+Avoid a straw-man comparison: the baseline must be allowed the same VERIFY evidence, confidence features, escalation options and cost accounting as PPO. The initial supervised expected-utility router is a strong full-feedback one-step comparator, but is not a substitute for the sequential baseline. If verified and unverified states are both available, log the decisions separately and compare whether verification improves final utility relative to a policy without that option.
 
 ### Metrics and success criteria
 
@@ -197,7 +201,7 @@ This is the expected accuracy of random routing at that mean cost, not an exact 
 Report accuracy, absolute percentage-point differences, mean cost and saving vs always-large, token counts, mean return, path/action frequencies, parse failures, sample size, and variation across seeds. Plot the cost–accuracy frontier across lambda settings. Use paired bootstrap over the same test question IDs (e.g. 2,000 replicates, seed 42); recompute matching costs in each replicate when valid and disclose invalid/out-of-range replicates. Report 95% intervals, including uncertainty in comparisons. Aggregate PPO seed results transparently; do not cherry-pick the best test seed.
 
 - Primary success: positive accuracy improvement over comparable random routing, with 95% paired interval above zero.
-- RL-specific claim: only if the strong sequential supervised baseline is beaten at comparable cost or on preselected utility with supported uncertainty.
+- RL-specific claim: only if PPO beats the strongest comparable non-RL method (including the mandatory supervised sequential cascade) at matched mean compute cost or on preselected utility, with paired confidence intervals supporting the improvement. Also report results for all locked lambda settings; do not select a favorable test operating point retrospectively. If the sequential baseline matches or beats PPO, conclude that sequential inference may help but RL was not shown to be necessary.
 - Stretch: at least 20% cost reduction vs always-large, with at most 2 percentage points accuracy loss. Not a promised outcome.
 - Optional ablations: disable VERIFY; remove confidence signals; optionally remove question embedding features. Retrain and use identical evaluation.
 - Optional shift: frozen methods on SVAMP, no retuning. Fresh inference: 30–50 separately reserved unseen questions, compare actual behavior with replay; do not label replay as live.
@@ -218,7 +222,7 @@ InferPilot/
 │   ├── pilot.yaml
 │   └── experiment.yaml
 ├── notebooks/
-│   └── 01_generate_cache.ipynb
+│   └── generate_pilot.ipynb
 ├── src/
 │   └── inferpilot/
 │       ├── __init__.py
@@ -242,7 +246,7 @@ InferPilot/
     └── figures/
 ```
 
-Run from repository root (e.g. `python -m pytest`); set up a straightforward editable package or documented module path in Phase 0. Version control configs, code, tests, small synthetic fixtures and compact reports; ignore large data, weights, caches, virtual environments and secrets. Publish sample generated data only if permitted by licenses.
+Run from repository root (e.g. `python -m pytest`); set up a straightforward editable package or documented module path in Phase 0. Version control configs, code, tests, small synthetic fixtures and compact reports; ignore large data, weights, caches, virtual environments and secrets. Keep AGENTS.md and private planning files out of the public repository as previously requested; retain a concise public README and reproducibility instructions. Publish sample generated data only if permitted by licenses.
 
 ## 9. Implementation phases and acceptance criteria
 
@@ -253,15 +257,30 @@ Run from repository root (e.g. `python -m pytest`); set up a straightforward edi
 - [ ] Learn state/action/reward, MDPs, policy gradients, PPO, masking and contextual bandits. Try a small Gymnasium environment as a learning exercise.
 - [x] Document setup/run commands and how data will move between local and GPU environments.
 
-Gate: clean setup works and the user can explain one full episode. No LLM calls yet.
+Gate: clean setup works. The learner walkthrough is deferred until project completion by user request. No LLM calls yet.
 
 ### Phase 1 — Dataset and pilot inference (days 5–7) | Local + GPU
 
-- [ ] Create reserved split manifests; implement numeric parser and tests.
-- [ ] Build minimal Transformers generation and resumable notebook; run a tiny GPU smoke test.
-- [ ] Generate three outputs per pilot question, capture timing/tokens/log-probabilities; inspect 30 cases.
-- [ ] Measure small/large accuracy, estimated compute, oracle headroom, cross-validated error-detection AUROC using available signals, and generation quota estimate.
-- [ ] Record pilot results; decide model pair and whether VERIFY stays.
+- [x] Implement deterministic split selection, numeric parsing and synthetic tests.
+- [x] Create and verify the reserved GSM8K split manifests on real data.
+- [x] Prepare the Transformers runner and resumable Colab notebook.
+- [x] Verify all six outputs for the first two reserved pilot questions in the returned GPU archive.
+- [x] Confirm the two-question GPU smoke run via smoke.json and all six matching outputs.
+- [x] Generate three outputs per pilot question, capture timing/tokens/log-probabilities; inspect 30 cases.
+- [x] Measure small/large accuracy, estimated compute, oracle headroom, cross-validated error-detection AUROC using available signals, and generation quota estimate.
+- [x] Record pilot results; decide model pair and whether VERIFY stays.
+
+**Review on 2026-12-31** | The three numerical targets passed on the corrected pilot. Available T4 hours remain unverified. The projection for 3,619 questions is 29.59 hours including the pilot, or 27.95 remaining with compatible reuse. No validation or test scores were opened.
+
+- [x] Reproduce the corrected report, eight Parquet shards, 90 review rows and the paired 25-question summary from saved outputs.
+- [x] Validate all 600 batched outputs against checkpoints and reproduce the full pilot metrics.
+- [ ] Verify the available GPU budget against the chosen dataset size before scaling.
+
+- [x] Restore the original reasoning prompt and pinned dataset/model revisions in the standalone workflow.
+- [x] Test spaced signed numbers and incomplete arithmetic. Check consistency against all 675 saved outputs.
+- [x] Prepare a separate batched throughput trial and verify its local mechanics.
+- [x] Install and verify the missing local data dependencies in the inferpilot environment.
+- [x] Measure throughput, truncations and accuracy on a T4 before choosing to adopt batching.
 
 Gate: prefer large–small accuracy gap ≥15 pp, oracle able to reach always-large accuracy at ≤60% of its mean cost (diagnostic target), error-detection AUROC ≥0.70, and feasible GPU hours. These are pilot targets, not guaranteed gates: if AUROC 0.65–0.70 note risk; below 0.65 test a limited alternative or remove VERIFY. If the gap/headroom is weak, try the fallback pair or narrow claims. Rerun pilot after material model/settings changes. Stop and document if no viable setup; don't silently proceed.
 
@@ -284,11 +303,11 @@ Gate: environment API checks and pytest pass; manual episode returns equal exact
 
 ### Phase 4 — Baselines (days 14–16) | Local CPU
 
-- [ ] Implement fixed policies, random mix, threshold cascade, supervised router, supervised sequential cascade, hindsight oracle.
+- [ ] Implement fixed policies, random mix, threshold cascade, the supervised expected-utility router (one-step contextual decision comparator), mandatory supervised sequential cascade, and hindsight oracle.
 - [ ] Fit on train; tune thresholds/models on validation.
 - [ ] Compare validation accuracy, cost and utility, verify against hand calculations.
 
-Gate: fair shared evaluator, reproducible baseline runs, initial validation frontier.
+Gate: fair shared evaluator, reproducible baseline runs, initial validation frontier, and a functioning supervised sequential cascade using the same permitted actions and signals as PPO. Do not proceed to PPO with only weak one-step or fixed baselines.
 
 ### Phase 5 — PPO controller (days 17–20) | Local CPU
 
@@ -309,7 +328,7 @@ Gate: optional runs documented as completed or explicitly skipped; no post-test 
 ### Phase 7 — Final evaluation and release (days 24–28) | Local CPU
 
 - [ ] Freeze evaluation manifest before opening held-out scores; run the preselected test set for all locked methods and seeds.
-- [ ] Save episode results, confidence intervals, accuracy–cost frontier, cost saving, action breakdown and failure cases.
+- [ ] Save episode results, confidence intervals, accuracy–cost frontier, cost saving, action breakdown and failure cases. Explicitly answer the research question with comparisons against the strongest one-step and sequential non-RL baselines, including negative or statistically inconclusive findings.
 - [ ] Implement a replay CLI accepting cached question ID, method and lambda; display answer, actions and compute proxy. Clearly reject arbitrary uncached input or label any actual live inference.
 - [ ] Write concise README (problem, architecture, setup, reproduce, use, results, limitations), results report and reproduce from clean setup.
 
@@ -420,9 +439,29 @@ Gate: cache behavior is correct on exact matches, paraphrases, hard negatives an
 
 Deliverables: locked configs/splits and resumable generation notebook; validated cache; environment and tests; strong baselines; trained policies; reproducible evaluation report/plots; CLI and README.
 
-Core progress: preserve existing Phase 0–7 completion state. No implementation or experimental results are verified by this plan update. Phase 8 is planned, not started. Update the relevant task checkboxes only after verifying actual evidence. For each completed phase add one short entry here: date, phase, tests/commands and result, artifact paths, unresolved blockers. Don't claim completion when a GPU run or gate is pending.
+2026-12-30 | Phase 0 technical checks passed on Conda Python 3.11.18. Pinned torch==2.15.0+cpu in requirements.txt after Windows blocked 2.16.0. README.md import and CPU tensor check passed with MaskablePPO. python -m pip check clean. python -m pytest -q passed both FrozenLake cases in tests/test_setup.py. Learner walkthrough deferred until project completion.
 
-2026-12-30 | Phase 0 technical checks passed on Conda Python 3.11.18. Pinned torch==2.15.0+cpu in requirements.txt after Windows blocked 2.16.0. README.md import and CPU tensor check passed with MaskablePPO. python -m pip check clean. python -m pytest -q passed both FrozenLake cases in tests/test_setup.py. Remaining gate: learner explains one episode.
+2026-12-31 | Phase 1 in progress. `python -m pytest -q` passed 19 tests. A synthetic run in mlenv exercised 600 records, eight Parquet shards, the pilot report and 30-case review export, and rejected a missing shard. Local package installation and GSM8K download were blocked by DNS. Colab run returned as data/gsm8k_pilot_results.zip and extracted into data/pilot.
+
+2026-12-31 | Verified split isolation, 600 checkpoints against eight shards, six outputs for the first two questions and the answer endings for all 30 review cases. Reproduced results.json exactly with inferpilot.pilot.report on an isolated copy. Original small/verify/large scores 0%/1%/57%, parse failures 196/196/80, truncations 109/98/76. AUROC undefined. Original oracle cost ratio 0.590 and projected 29.59 GPU hours for 3,619 questions are provisional. Among non-truncated parse failures, 55 small outputs had a single numeric boxed value matching the reference. Revisit parsing and truncation before selecting models or VERIFY. Preserve original results.
+
+2026-12-31 | Pilot rescoring. `python -m pytest -q` passed 34 tests. Ran `python -m inferpilot.pilot` with mlenv. Reproduced data/pilot_rescored/results.json, checked 30 review cases and verified all 600 original calls unchanged. Accuracy on all 200 questions: small 35.5%, verification sample 35.5%, large 59.5%. Gap 24 pp. Mean relative costs 0.168, 0.164, 1.0. Hindsight oracle reached large accuracy at 35.0% of its cost, maximum accuracy 63%. Five-fold small-error AUROC 0.940 before verification, 0.964 with agreement. Exploratory check restricted to the 93 parseable small answers: 0.803 and 0.851. These diagnostics do not establish a benefit after charging verification cost. Estimated 29.59 GPU hours for 3,619 questions. 283 of 600 hit the cap; 277 had no complete answer. Three further outputs ended with empty placeholders. Hold the model and VERIFY decision until checking a shorter prompt on pilot data and assessing quota. Regenerate the entire pilot separately if changing generation settings. Do not mix runs.
+
+2026-12-31 | Prepared artifacts/prompt_comparison.ipynb for manual Colab execution. Compare short equations with the original prompt on the first 25 locked pilot IDs. Same model revisions, seed, decoding and token cap. Original small/verify/large correct counts 9/9/15, truncations 13/10/9 and 592.05 generation seconds. Review accuracy alongside missing answers, truncations, compute and projected GPU hours. This is a screening run only. 35 local tests passed. A synthetic second arm verified reporting and rejection of a changed cap. Comparison completed below.
+
+2026-12-31 | Checked data/prompt_comparison.json against the original 25 pilot IDs and recomputed both time estimates. Original to concise correct counts (out of 25) were 9 to 5 small, 9 to 2 verification and 15 to 7 large. Across 75 calls, truncations fell from 32 to 8, missing answers from 31 to 27 and generation time from 592.05 to 181.29 seconds. Do not expand the concise prompt to 200. Keep the original as baseline. Only summary metrics returned for the concise run. Inspect the saved outputs before attributing errors or spending more GPU time.
+
+2026-12-31 | Verified data/concise_pilot.parquet against all 75 expected keys, the comparison config ID and both score and timing summaries. See reports/pilot.md. Keep the original prompt and Qwen pair with optional VERIFY. No new generation. The first two questions are present but the separate GPU smoke execution was not independently observed. Remaining free GPU capacity is unknown. No Phase 2 work started.
+
+2026-12-31 | Phase 1 review. 35 tests passed via python -m pytest -q in inferpilot. Rescored an isolated copy of the original archive in mlenv. Matched the full results, all 600 calls, 30 review cases and both prompt summaries. Verified split sizes and normalized separation. Validated notebook structure and Python syntax only. No GPU execution during review. See section 9 for remaining issues.
+
+2026-12-31 | Phase 1 cleanup. 46 tests passed with python -m pytest -q. Replayed the original ZIP in a temporary folder using mlenv. All 600 pilot metrics and the 25-question baseline reproduced, and all 675 parsed answers were unchanged. Validated notebook structure and cached smoke resume. Tiny random CPU model in novaloop matched serial tokens, lengths and log probabilities at batch size 4, with repeatable verification sampling. This used Transformers 5.12.1, not the GPU environment. PyPI DNS failure prevented installing pyarrow, scikit-learn and datasets in inferpilot. No new GPU run, quota confirmation or speedup claim.
+
+2027-01-01 | Verified data/batch_summary.json configuration hash, original model revisions, prompt, split hash and first 25 IDs. T4 greedy batch 4, verification batch 1. Generation took 332.85 vs 592.05 seconds (1.78x throughput). Both runs had 9/9/15 correct, 12/10/9 missing and 13/10/9 truncated across small/verify/large. Aggregate equality does not establish identical responses. Projected 17.4 hours for 3,619 questions, subject to quota. Only the first 25 batched questions can be reused in this configuration. Full 200-question batched validation pending. PyArrow 24, datasets and sklearn imported in inferpilot, 200 pilot questions loaded and pip check passed.
+
+2027-01-01 | Verified data/gsm8k_batched_results.zip in data/pilot_batched. Smoke record, locked IDs, 600 checkpoints, eight shards, 25-question summary and 90 review rows matched. Recomputed metrics matched except for rounding below 1e-9 seconds. Use batch size 4 for greedy calls and 1 for VERIFY, without mixing serial data. Estimated 15.89 remaining T4 hours at target scale with compatible reuse. Free quota unconfirmed.
+
+Phase 8 is planned, not started. Update the relevant task checkboxes only after verifying actual evidence. For each completed phase add one short entry here: date, phase, tests/commands and result, artifact paths, unresolved blockers. Don't claim completion when a GPU run or gate is pending.
 
 Optional Phase 8 deliverables: response-cache module, independent request benchmark, cache-aware policy and baseline comparison, tests, separate cache report and replay/optional live demo.
 

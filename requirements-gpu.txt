@@ -1,0 +1,5 @@
+datasets>=3,<5
+pyarrow>=16
+transformers==4.57.3
+PyYAML>=6
+scikit-learn>=1.4

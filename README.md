@@ -45,3 +45,22 @@ Self-check: Explain each decision, what becomes visible after verification and h
 
 Keep split manifests and reference answers locally. Transfer the generation code, configuration, IDs and questions to a free Kaggle or Colab GPU. Save completed output shards and a run manifest to persistent storage. Download them into data/ and check IDs, revisions and settings against the local manifests before CPU replay. Keep datasets, credentials and checkpoints out of Git.
 
+
+## Phase 1 pilot
+
+Use the free Colab GPU runtime for generation. Review the [3B research license](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/LICENSE) before use. From the project root, package the pilot source for the notebook.
+
+```powershell
+New-Item -ItemType Directory -Force artifacts | Out-Null
+python -m zipfile -c artifacts/pilot_source.zip requirements-gpu.txt configs src
+```
+
+Open `notebooks/generate_pilot.ipynb` in Colab and upload the source archive when prompted. The local standalone export `artifacts/gsm8k_pilot.ipynb` embeds the same source and skips this upload. Both start from the pinned dataset and original reasoning prompt. No previous Drive run is required.
+
+1. Select a fresh T4 runtime and run the setup cells. The default greedy batch size is 4. Use 1 for serial generation. Verification always runs individually with a question-specific seed.
+2. Check the six outputs of the two-question smoke test. Run the 25-question throughput check and save `batch_summary.json`. Compare the same 25 questions against the serial baseline of 592.05 generation seconds and 9/9/15 correct small/verify/large answers. Batch seconds are apportioned across questions for throughput estimates.
+3. Stop for review. The full pilot is disabled by default. Only after selecting the configuration, set `run_full_pilot = True` to finish all 200 questions.
+
+Drive checkpoints are under `MyDrive/InferPilot/reasoning_batch_4` for the default run. Resume with matching hardware, versions and configuration. Never combine serial, batched or concise-prompt caches.
+
+Download gsm8k_pilot_results.zip and extract it into a fresh data/pilot folder. With local dependencies installed, run `python -m inferpilot.pilot` to rebuild the scored cache, results.json and review.csv in data/pilot_rescored. The original files stay in data/pilot. A truncated response must have a complete boxed value to count. Missing answers receive zero credit. Keep manual notes separate because each run regenerates both files. Check all 30 sampled questions against the three outputs, including parsing and truncation. The report estimates generation time and relative compute. The oracle uses hindsight and cannot be deployed.
